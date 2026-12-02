@@ -31,6 +31,37 @@ async function syncWeeklySheet() {
     .order('date', { ascending: true });
   if (error) throw error;
 
+  // El entreno del dia sale de daily_metrics.activity, pero la app no siempre
+  // la rellena al guardar una sesion de gimnasio (p. ej. 17-nov PULL, 1-dic
+  // PUSH 2). Se completa con las sesiones registradas ese dia.
+  const { data: sessions, error: sErr } = await supabase
+    .from('workout_sessions')
+    .select('session_date, session_type, completed, workout_sets(id)')
+    .eq('client_id', config.clientId)
+    .gte('session_date', since)
+    .order('session_date', { ascending: true });
+  if (sErr) throw sErr;
+  const sessionTypesByDate = {};
+  for (const s of sessions) {
+    if (!s.session_type || !(s.completed || (s.workout_sets && s.workout_sets.length))) continue;
+    (sessionTypesByDate[s.session_date] = sessionTypesByDate[s.session_date] || []).push(s.session_type);
+  }
+  const byDate = new Map(rows.map((r) => [r.date, r]));
+  for (const date of Object.keys(sessionTypesByDate)) {
+    if (!byDate.has(date)) {
+      const r = { date, steps: null, weight_kg: null, sleep_hours: null, activity: null, notes: null };
+      rows.push(r);
+      byDate.set(date, r);
+    }
+  }
+  rows.sort((x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
+  for (const r of rows) {
+    const types = sessionTypesByDate[r.date] || [];
+    const current = (r.activity || '').trim();
+    const missing = [...new Set(types)].filter((t) => !current.toLowerCase().split(/\s*,\s*/).includes(t.toLowerCase()));
+    if (missing.length) r.activity = [...missing, ...(current ? [current] : [])].join(', ');
+  }
+
   const tabCache = {}; // tab -> { values, blockRows } | null si la pestaña no existe
   const missingTabs = new Set();
   async function getTabInfo(tab) {
